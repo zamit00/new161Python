@@ -5,8 +5,9 @@
   "main": "form161-guide.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "mark-original": "node scripts/mark-tofes161-original-check.mjs",
-    "mark-original:info": "node scripts/mark-tofes161-original-check.mjs --info"
+    "mark-original": "python scripts/mark-tofes161-original-check.py",
+    "mark-original:info": "python scripts/mark-tofes161-original-check.py --info",
+    "list-fields": "python scripts/list-tofes161-fields.py"
   },
   "repository": {
     "type": "git",
@@ -21,6 +22,8 @@
   },
   "homepage": "https://github.com/zamit00/zamit00-tofes161#readme",
   "dependencies": {
+    "@fontsource/noto-sans-hebrew": "^5.0.9",
+    "@pdf-lib/fontkit": "^1.1.1",
     "pdf-lib": "^1.17.1"
   }
 }

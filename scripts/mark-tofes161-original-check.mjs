@@ -21,18 +21,50 @@
  *
  * מידע על הדף:
  *   node scripts/mark-tofes161-original-check.mjs --info path/to.pdf
+ *
+ * מיקום: DEFAULT_MARK_CX, DEFAULT_MARK_CY_FRAC (בקוד). MARK_CY הוא מוחלט בנק׳ PDF (דורס את היחס).
+ * שם עברי: MARK_NAME. גופן ברירת מחדל: Noto Sans Hebrew מ־npm (@fontsource + @pdf-lib/fontkit).
+ * גופן ידני: MARK_HEBREW_FONT=נתיב\\לקובץ.ttf או fonts/NotoSansHebrew-Regular.ttf
  */
 
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import fontkitImport from '@pdf-lib/fontkit';
+
+const fontkit = fontkitImport.default ?? fontkitImport;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
+/** Noto Sans Hebrew מהתלות npm (woff + fontkit) — עובד בלי Windows וללא קבצים ידניים */
+const BUNDLED_NOTO_HEBREW_WOFF = join(
+  root,
+  'node_modules',
+  '@fontsource',
+  'noto-sans-hebrew',
+  'files',
+  'noto-sans-hebrew-hebrew-400-normal.woff',
+);
+
+/** מרכז אופקי לשדה המספר ולשם (נק׳ PDF). */
+const DEFAULT_MARK_CX = 520;
+
+/** יחס מגובה הדף ל־CY (~581 על A4=842). MARK_CY בסביבה דורס (ערך מוחלט). */
+const DEFAULT_MARK_CY_FRAC = 757;
+
 /** רווח נוסף בין ספרות (נקודות PDF). משתנה הסביבה MARK_CHAR_SPACE דורס. */
 const DEFAULT_MARK_CHAR_SPACE = 4.4;
+
+/** שם לציור (עברית — נדרש גופן TTF, ראה tryEmbedHebrewFont). */
+const DEFAULT_MARK_NAME = 'חגי זך';
+
+/** רווח בין אותיות בשם. */
+const DEFAULT_NAME_CHAR_SPACE = 1;
+
+/** הזחת שורת השם מישור המספר (נק׳ PDF; שלילי = למטה בדף). */
+const DEFAULT_NAME_CY_SHIFT = -20;
 
 /**
  * מרחק בין מרכז ספרה למרכז הבאה (משבצות קבועות).
@@ -78,12 +110,46 @@ function optionalPositiveNumEnv(name) {
 const black = rgb(0, 0, 0);
 
 /**
+ * גופן עברית: MARK_HEBREW_FONT, אחר כך fonts/, אחר כך Noto מ־npm (דורש registerFontkit על המסמך),
+ * ואז גופני Windows.
+ */
+async function tryEmbedHebrewFont(doc) {
+  const win = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const paths = [
+    process.env.MARK_HEBREW_FONT,
+    join(root, 'fonts', 'NotoSansHebrew-Regular.ttf'),
+    BUNDLED_NOTO_HEBREW_WOFF,
+    join(win, 'Fonts', 'arial.ttf'),
+    join(win, 'Fonts', 'david.ttf'),
+    join(win, 'Fonts', 'segoeui.ttf'),
+  ].filter(Boolean);
+  for (const p of paths) {
+    try {
+      if (existsSync(p)) {
+        const bytes = readFileSync(p);
+        try {
+          return await doc.embedFont(bytes, { subset: true });
+        } catch {
+          return await doc.embedFont(bytes);
+        }
+      }
+    } catch {
+      /* ניסיון הבא */
+    }
+  }
+  return null;
+}
+
+/**
+ * ציור טקסט ממורכז סביב (cx, cy) — עם ריווח בין תווים או pitch למשבצות.
  * @param {import('pdf-lib').PDFPage} page
  * @param {import('pdf-lib').PDFFont} font
+ * @param {string} label
  * @param {number} digitPitch מרחק בין מרכזי תווים עוקבים (משבצות בטופס)
  * @param {number} charSpace רווח נוסף אחרי כל תו (לפני הרוחב הטבעי של הבא)
+ * @param {import('pdf-lib').Color} [ink]
  */
-function drawSpacedDigits(page, font, label, fontSize, cx, cy, charSpace, digitPitch) {
+function drawSpacedText(page, font, label, fontSize, cx, cy, charSpace, digitPitch, ink = black) {
   const yText = cy - fontSize * 0.35;
   const chars = Array.from(label);
   const n = chars.length;
@@ -98,7 +164,7 @@ function drawSpacedDigits(page, font, label, fontSize, cx, cy, charSpace, digitP
         y: yText,
         size: fontSize,
         font,
-        color: black,
+        color: ink,
       });
     }
     return;
@@ -119,7 +185,7 @@ function drawSpacedDigits(page, font, label, fontSize, cx, cy, charSpace, digitP
         y: yText,
         size: fontSize,
         font,
-        color: black,
+        color: ink,
       });
       x += cw + (i < n - 1 ? charSpace : 0);
     }
@@ -132,8 +198,32 @@ function drawSpacedDigits(page, font, label, fontSize, cx, cy, charSpace, digitP
     y: yText,
     size: fontSize,
     font,
-    color: black,
+    color: ink,
   });
+}
+
+/**
+ * API נוח: מגדירים טקסט, מיקום, מרווח.
+ * @param {import('pdf-lib').PDFPage} page
+ * @param {import('pdf-lib').PDFFont} font
+ * @param {object} o
+ * @param {string} o.text
+ * @param {number} o.cx
+ * @param {number} o.cy
+ * @param {number} [o.fontSize=12]
+ * @param {number} [o.charSpace=0] רווח נוסף בין תווים (מתעלם כש־digitPitch מוגדר)
+ * @param {number} [o.digitPitch] מרחק מרכז־למרכז בין תווים (חיובי — מצב משבצות)
+ * @param {import('pdf-lib').Color} [o.color]
+ */
+function drawMarkedText(page, font, o) {
+  const fontSize = o.fontSize ?? 12;
+  const charSpace = o.charSpace ?? 0;
+  const pitchRaw = o.digitPitch;
+  const digitPitch =
+    pitchRaw !== undefined && pitchRaw !== null && Number(pitchRaw) > 0 && Number.isFinite(Number(pitchRaw))
+      ? Number(pitchRaw)
+      : undefined;
+  drawSpacedText(page, font, o.text, fontSize, o.cx, o.cy, charSpace, digitPitch, o.color ?? black);
 }
 
 async function main() {
@@ -146,6 +236,7 @@ async function main() {
 
   const pdfBytes = readFileSync(input);
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  doc.registerFontkit(fontkit);
   const pages = doc.getPages();
   if (pages.length === 0) {
     console.error('אין עמודים בקובץ.');
@@ -167,13 +258,16 @@ async function main() {
     console.warn('אזהרה: סיבוב עמוד', rot, '— ייתכן שתידרש התאמת קואורדינטות.');
   }
 
-  // שורת "טופס זה:" נמוכה מהכותרת — ~145–165pt מתחת לקצה העליון (A4 ~842)
-  const defaultCx = Math.round(width * 0.8175);
-  const defaultCy = 0.69*height;
+  const defaultCx = DEFAULT_MARK_CX;
+  const defaultCy = DEFAULT_MARK_CY_FRAC * height;
   const cx = numEnv('MARK_CX', defaultCx);
   const cy = numEnv('MARK_CY', defaultCy);
   const label = strEnv('MARK_NUMBER', '024019507');
   const fontSize = numEnv('MARK_FONT_SIZE', 12);
+  const nameText = strEnv('MARK_NAME', DEFAULT_MARK_NAME);
+  const nameCharSpace = numEnv('MARK_NAME_CHAR_SPACE', DEFAULT_NAME_CHAR_SPACE);
+  const nameFontSize = numEnv('MARK_NAME_FONT_SIZE', fontSize);
+  const nameCy = numEnv('MARK_CY_NAME', cy + DEFAULT_NAME_CY_SHIFT);
 
   if (process.env.MARK_GLOW === '1') {
     page0.drawRectangle({
@@ -195,34 +289,67 @@ async function main() {
       borderColor: rgb(0.5, 0, 0),
       borderWidth: 0.25,
     });
+    page0.drawCircle({
+      x: cx,
+      y: nameCy,
+      size: 2.5,
+      color: rgb(0, 0.4, 1),
+      borderColor: rgb(0, 0.2, 0.5),
+      borderWidth: 0.25,
+    });
   }
 
-  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontDigits = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontHebrew = (await tryEmbedHebrewFont(doc)) || fontDigits;
+  if (fontHebrew === fontDigits && /[\u0590-\u05FF]/.test(nameText)) {
+    console.warn(
+      'אין גופן עברי זמין — הרץ npm install (חבילות @fontsource/noto-sans-hebrew ו־@pdf-lib/fontkit), או הגדר MARK_HEBREW_FONT / שים TTF בתיקיית fonts/',
+    );
+  }
+
   const charSpace = numEnv('MARK_CHAR_SPACE', DEFAULT_MARK_CHAR_SPACE);
   const digitPitch =
     optionalPositiveNumEnv('MARK_DIGIT_PITCH') ??
     (DEFAULT_MARK_DIGIT_PITCH > 0 ? DEFAULT_MARK_DIGIT_PITCH : undefined);
-  drawSpacedDigits(page0, font, label, fontSize, cx, cy, charSpace, digitPitch);
+  drawMarkedText(page0, fontDigits, {
+    text: label,
+    cx: 520,
+    cy: 757,
+    fontSize,
+    charSpace,
+    digitPitch,
+  });
+  drawMarkedText(page0, fontHebrew, {
+    text: nameText,
+    cx: 520,
+    cy: 757,
+    fontSize: nameFontSize,
+    charSpace: nameCharSpace,
+  });
 
   const outBytes = await doc.save({ useObjectStreams: false });
   writeFileSync(output, outBytes);
   console.log('נשמר:', output);
   console.log(
-    'טקסט:',
+    'מספר:',
     label,
-    'במרכז (',
+    '(',
     cx,
     ',',
     Number(cy.toFixed(2)),
-    ') גודל',
-    fontSize,
+    ')',
     digitPitch !== undefined
       ? `pitch=${digitPitch}`
       : charSpace > 0
         ? `charSpace=${charSpace}`
         : '',
+    'גודל',
+    fontSize,
   );
-  console.log('כוון: MARK_CX, MARK_CY, MARK_NUMBER, MARK_FONT_SIZE, MARK_CHAR_SPACE, MARK_DIGIT_PITCH');
+  console.log('שם:', nameText, '(', cx, ',', Number(nameCy.toFixed(2)), ') charSpace=', nameCharSpace, 'גודל', nameFontSize);
+  console.log(
+    'כוון: MARK_CX, MARK_CY, MARK_NUMBER, MARK_FONT_SIZE, MARK_CHAR_SPACE, MARK_DIGIT_PITCH, MARK_NAME, MARK_NAME_CHAR_SPACE, MARK_NAME_FONT_SIZE, MARK_CY_NAME, MARK_HEBREW_FONT',
+  );
 }
 
 main().catch((e) => {

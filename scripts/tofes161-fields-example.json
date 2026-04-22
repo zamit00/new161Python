@@ -1,0 +1,23 @@
+{
+  "fields": [
+    {
+      "kind": "number",
+      "value": "024019507",
+      "x": 420,
+      "y": 581,
+      "page": 0,
+      "font_size": 12,
+      "char_space": 4.4
+    },
+    {
+      "kind": "text",
+      "value": "רמי לוי",
+      "x": 396,
+      "y": 561,
+      "page": 0,
+      "font_size": 12,
+      "char_space": 0,
+      "center_box_width": 120
+    }
+  ]
+}
